@@ -1,0 +1,72 @@
+name: Clone Téléphone (Windows)
+
+on:
+  push:
+    paths:
+      - "clone_telephone/**"
+      - ".github/workflows/clone-telephone-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: clone_telephone
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Tests
+        run: python -m pytest -q tests
+
+      - name: Version et icône
+        run: |
+          $v = python -c "import clone; print(clone.__version__)"
+          "CLONE_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          python -m clone.icone icone.ico
+
+      - name: Fabrication du programme
+        run: pyinstaller --noconfirm --clean --windowed --name CloneTelephone --icon icone.ico lancer_clone.py
+
+      - name: Vérification que le programme démarre
+        run: |
+          $p = Start-Process dist\CloneTelephone\CloneTelephone.exe -ArgumentList "--test-demarrage" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Le programme ne s'est pas fermé tout seul" }
+          if ($p.ExitCode -ne 0) { throw "Le programme a planté (code $($p.ExitCode))" }
+
+      - name: Installateur
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc installateur.iss
+          if ($LASTEXITCODE -ne 0) { throw "Échec de la création de l'installateur" }
+
+      - name: Version portable
+        run: Compress-Archive -Path dist\CloneTelephone\* -DestinationPath "sortie\CloneTelephone-portable-$env:CLONE_VERSION.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloneTelephone-Windows-${{ env.CLONE_VERSION }}
+          path: clone_telephone/sortie/*
+
+      - name: Publication (page Releases du dépôt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "clone-telephone-v$env:CLONE_VERSION"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --target $env:GITHUB_SHA --title "Clone Téléphone $env:CLONE_VERSION" --notes-file NOTES_VERSION.md
+          }
+          gh release upload $tag (Get-ChildItem sortie\*).FullName --clobber

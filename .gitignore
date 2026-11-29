@@ -5,3 +5,8 @@ venv/
 *.egg-info/
 build/
 dist/
+clone_telephone/dist/
+clone_telephone/build/
+clone_telephone/sortie/
+clone_telephone/*.spec
+clone_telephone/icone.ico

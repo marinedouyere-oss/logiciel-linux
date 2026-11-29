@@ -86,3 +86,11 @@ oracle_budget/
   backup.py         export CSV
   ui/                interface PySide6 (fenêtre principale + 5 onglets)
 ```
+
+---
+
+## Autre logiciel du dépôt : Clone Téléphone (Windows)
+
+Le dossier [`clone_telephone/`](clone_telephone/README.md) contient **Clone Téléphone**, un
+logiciel Windows qui copie un téléphone Android (applis, photos, documents) dans un Android
+qui tourne sur le PC, utilisable même téléphone éteint.
