@@ -13,6 +13,7 @@ import json
 import shlex
 import struct
 import zlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 
 from clone import adb, chemins
@@ -291,22 +292,30 @@ def completer_noms(serie: str, applis: list[adb.Appli], rapport=None) -> dict[st
                 noms[appli.paquet] = connu["nom"]
         else:
             a_lire.append(appli)
-    for i, appli in enumerate(a_lire):
-        if rapport is not None:
-            rapport.verifier()
-            rapport.etape(f"Lecture du nom des applis ({i + 1}/{len(a_lire)})…")
-            rapport.progression(i, len(a_lire))
+    def lire_nom(appli: adb.Appli) -> str | None:
         base = next((c for c in appli.apks if c.endswith("/base.apk")), appli.apks[0] if appli.apks else None)
-        nom = None
-        if base and appli.tailles.get(base):
-            try:
-                nom = nom_depuis_apk(_lecteur_distant(serie, base), appli.tailles[base])
-            except (adb.ErreurAdb, ValueError, struct.error, zlib.error, IndexError) as exc:
-                adb._journaliser(f"nom de {appli.paquet} illisible : {exc}")
-        cache[appli.paquet] = {"version": appli.version_code, "nom": nom}
-        modifie = True
-        if nom:
-            noms[appli.paquet] = nom
+        if not base or not appli.tailles.get(base):
+            return None
+        try:
+            return nom_depuis_apk(_lecteur_distant(serie, base), appli.tailles[base])
+        except (adb.ErreurAdb, ValueError, struct.error, zlib.error, IndexError) as exc:
+            adb._journaliser(f"nom de {appli.paquet} illisible : {exc}")
+            return None
+
+    if a_lire and rapport is not None:
+        rapport.etape(f"Lecture du nom des applis ({len(a_lire)})…")
+    # Plusieurs lectures en même temps : chaque commande adb a un petit temps de mise en route.
+    with ThreadPoolExecutor(max_workers=6) as groupe:
+        futurs = {groupe.submit(lire_nom, appli): appli for appli in a_lire}
+        for i, futur in enumerate(as_completed(futurs)):
+            appli = futurs[futur]
+            nom = futur.result()
+            if rapport is not None:
+                rapport.progression(i + 1, len(a_lire))
+            cache[appli.paquet] = {"version": appli.version_code, "nom": nom}
+            modifie = True
+            if nom:
+                noms[appli.paquet] = nom
     if modifie:
         try:
             _fichier_cache().write_text(json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")

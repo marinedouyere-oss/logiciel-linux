@@ -305,3 +305,30 @@ def test_completer_noms_par_dd_et_cache(tmp_path, monkeypatch):
     # Deuxième fois : lu depuis le cache, sans rien demander au téléphone.
     monkeypatch.setattr(chemins, "chemin_adb", lambda: tmp_path / "absent")
     assert etiquettes.completer_noms("tel", [appli]) == {"com.claude.monbudget": "Mon budget Claude é"}
+
+
+def test_installations_en_parallele(monkeypatch):
+    import time
+    applis = [adb.Appli(f"com.perso.app{i}", [f"/data/app/{i}/base.apk"], 1) for i in range(6)]
+
+    def recuperer(serie, distants, dossier, delai=None):
+        dossier.mkdir(parents=True, exist_ok=True)
+        time.sleep(0.2)
+        (dossier / "base.apk").write_bytes(b"apk")
+
+    monkeypatch.setattr(adb, "versions_installees", lambda serie, tierces=True: {})
+    monkeypatch.setattr(adb, "recuperer", recuperer)
+    monkeypatch.setattr(adb, "installer_apks", lambda serie, apks: time.sleep(0.3))
+    monkeypatch.setattr(clonage, "preparer_clone_pour_installations", lambda clone: None)
+    debut = time.monotonic()
+    bilan = clonage.copier_applis("tel", "clone", applis, Rapport())
+    duree = time.monotonic() - debut
+    assert len(bilan.reussis) == 6
+    assert duree < 6 * 0.5 * 0.6, f"trop lent : {duree:.2f} s (une par une : 3 s)"
+
+
+def test_applis_fabricant():
+    assert clonage.est_appli_fabricant("com.miui.gallery")
+    assert clonage.est_appli_fabricant("com.xiaomi.mipicks")
+    assert not clonage.est_appli_fabricant("com.claude.monbudget")
+    assert not clonage.est_appli_fabricant("com.whatsapp")

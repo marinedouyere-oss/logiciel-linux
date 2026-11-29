@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import posixpath
 import shutil
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,7 +29,20 @@ DOSSIERS = [
 
 # Caractères acceptés par Android mais interdits dans un nom de fichier Windows.
 CARACTERES_INTERDITS = set('<>:"\\|?*')
-LONGUEUR_MAX_COMMANDE = 24000  # Windows limite une ligne de commande à ~32 000 caractères
+LONGUEUR_MAX_COMMANDE = 24000
+INSTALLATIONS_SIMULTANEES = 3
+
+# Applis installées d'office par les fabricants ou par Google : décochées par défaut.
+PREFIXES_FABRICANT = (
+    "com.miui.", "com.xiaomi.", "com.mi.", "com.mfashiongallery.", "com.android.", "com.google.android.",
+    "com.google.ar.", "com.qualcomm.", "com.qti.", "com.samsung.", "com.sec.", "com.oneplus.", "com.oppo.",
+    "com.coloros.", "com.heytap.", "com.huawei.", "com.hihonor.", "com.motorola.", "com.facebook.appmanager",
+    "com.facebook.services", "com.facebook.system", "com.netflix.partner", "com.amazon.appmanager",
+)
+
+
+def est_appli_fabricant(paquet: str) -> bool:
+    return paquet.startswith(PREFIXES_FABRICANT)  # Windows limite une ligne de commande à ~32 000 caractères
 
 
 @dataclass
@@ -82,32 +96,69 @@ def a_copier(appli: adb.Appli, versions_clone: dict[str, int]) -> bool:
     return appli.version_code > sur_clone
 
 
+def preparer_clone_pour_installations(clone: str) -> None:
+    """Désactive la vérification « Play Protect » des installations faites depuis le PC.
+
+    Elle analyse chaque appli installée, ce qui ralentit beaucoup la copie et peut
+    faire apparaître des fenêtres de confirmation dans le clone.
+    """
+    for reglage in ("verifier_verify_adb_installs", "package_verifier_enable"):
+        try:
+            adb.shell(clone, f"settings put global {reglage} 0", delai=30)
+        except adb.ErreurAdb:
+            pass
+
+
 def copier_applis(telephone: str, clone: str, applis: list[adb.Appli], rapport: Rapport,
                   forcer: bool = False) -> Bilan:
+    """Copie les applis : pendant qu'une appli s'installe sur le clone, les suivantes
+    sont déjà en train d'être récupérées sur le téléphone."""
     from clone.noms_applis import nom_appli
 
     bilan = Bilan()
     versions_clone = adb.versions_installees(clone)
-    for i, appli in enumerate(applis):
-        rapport.verifier()
+    a_traiter = []
+    for appli in applis:
         nom = appli.nom or nom_appli(appli.paquet)
-        rapport.progression(i, len(applis))
         if not forcer and not a_copier(appli, versions_clone):
             bilan.a_jour.append(nom)
-            rapport.journal(f"Déjà à jour : {nom}")
-            continue
+        else:
+            a_traiter.append((appli, nom))
+    if bilan.a_jour:
+        rapport.journal(f"Déjà à jour sur le clone : {len(bilan.a_jour)} appli(s).")
+    if not a_traiter:
+        return bilan
+
+    preparer_clone_pour_installations(clone)
+    total = len(a_traiter)
+    rapport.etape(f"Copie de {total} appli(s) vers le clone, {INSTALLATIONS_SIMULTANEES} à la fois…")
+    rapport.progression(0, total)
+
+    def traiter(appli: adb.Appli, nom: str) -> tuple[str, str | None]:
+        rapport.verifier()
         try:
-            rapport.etape(f"Copie de l'appli « {nom} » ({i + 1}/{len(applis)})…")
-            fichiers = _recuperer_apks(telephone, appli)
-            rapport.etape(f"Installation de « {nom} » sur le clone ({i + 1}/{len(applis)})…")
-            adb.installer_apks(clone, fichiers)
-            bilan.reussis.append(nom)
-            rapport.journal(f"Copiée : {nom}")
+            adb.installer_apks(clone, _recuperer_apks(telephone, appli))
+            return nom, None
         except adb.ErreurAdb as exc:
-            raison = _expliquer_erreur_installation(str(exc))
-            bilan.echecs.append((nom, raison))
-            rapport.journal(f"Échec pour {nom} : {raison}")
-    rapport.progression(len(applis), len(applis))
+            return nom, _expliquer_erreur_installation(str(exc))
+
+    groupe = ThreadPoolExecutor(max_workers=INSTALLATIONS_SIMULTANEES)
+    try:
+        futurs = [groupe.submit(traiter, appli, nom) for appli, nom in a_traiter]
+        for i, futur in enumerate(as_completed(futurs)):
+            rapport.verifier()
+            nom, raison = futur.result()
+            if raison is None:
+                bilan.reussis.append(nom)
+                rapport.journal(f"Copiée : {nom}")
+            else:
+                bilan.echecs.append((nom, raison))
+                rapport.journal(f"Échec pour {nom} : {raison}")
+            rapport.etape(f"Copie des applis : {i + 1}/{total} terminée(s) (dernière : « {nom} »)…")
+            rapport.progression(i + 1, total)
+    finally:
+        groupe.shutdown(wait=False, cancel_futures=True)
+    rapport.progression(total, total)
     return bilan
 
 
@@ -185,44 +236,51 @@ def copier_fichiers(telephone: str, clone: str, dossiers: list[str], rapport: Ra
     for f in manquants:
         par_dossier.setdefault(posixpath.dirname(f.chemin), []).append(f)
 
-    # 1) Téléphone -> PC (sauf ce qui est déjà sur le PC)
-    rapport.etape(f"Copie de {len(manquants)} fichier(s) du téléphone vers le PC…")
-    fait = 0
+    # Découpage en lots (un dossier, une ligne de commande raisonnable).
+    lots: list[tuple[str, list[adb.FichierDistant]]] = []
     for dossier, fichiers in par_dossier.items():
-        a_recuperer = []
-        for f in fichiers:
-            cible = local / f.chemin
-            if cible.exists() and cible.stat().st_size == f.taille:
-                fait += f.taille
-            else:
-                a_recuperer.append(f)
-        for lot in _lots([f"/sdcard/{f.chemin}" for f in a_recuperer]):
-            rapport.verifier()
-            try:
-                adb.executer(["pull", "-a", *lot, str(local / dossier)], telephone, delai=3600)
-            except adb.ErreurAdb as exc:
-                bilan.echecs.append((dossier or "/", str(exc)[:200]))
-            dans_lot = set(lot)
-            fait += sum(f.taille for f in a_recuperer if f"/sdcard/{f.chemin}" in dans_lot)
-            rapport.progression(fait, total)
-        if a_recuperer:
-            (local / dossier).mkdir(parents=True, exist_ok=True)
+        par_chemin = {f"/sdcard/{f.chemin}": f for f in fichiers}
+        for lot in _lots(list(par_chemin)):
+            lots.append((dossier, [par_chemin[c] for c in lot]))
 
-    # 2) PC -> clone
-    rapport.etape(f"Copie de {len(manquants)} fichier(s) du PC vers le clone…")
+    def recuperer_lot(dossier: str, fichiers: list[adb.FichierDistant]) -> str | None:
+        """Téléphone -> PC (on saute ce qui est déjà sur le PC). Renvoie une erreur éventuelle."""
+        manque = [f for f in fichiers
+                  if not ((local / f.chemin).exists() and (local / f.chemin).stat().st_size == f.taille)]
+        if not manque:
+            return None
+        (local / dossier).mkdir(parents=True, exist_ok=True)
+        try:
+            adb.executer(["pull", "-a", *[f"/sdcard/{f.chemin}" for f in manque], str(local / dossier)],
+                         telephone, delai=3600)
+        except adb.ErreurAdb as exc:
+            return str(exc)[:200]
+        return None
+
+    rapport.etape(f"Copie de {len(manquants)} fichier(s) ({chemins.taille_lisible(total)}) vers le clone…")
+    rapport.progression(0, total)
     adb.creer_dossiers(clone, [f"/sdcard/{d}" for d in par_dossier])
     fait = 0
-    for dossier, fichiers in par_dossier.items():
-        presents = [local / f.chemin for f in fichiers if (local / f.chemin).exists()]
-        for lot in _lots([str(p) for p in presents]):
+    # Pendant qu'un lot part vers le clone, les suivants arrivent déjà du téléphone.
+    recuperations = ThreadPoolExecutor(max_workers=2)
+    try:
+        en_cours = [recuperations.submit(recuperer_lot, d, f) for d, f in lots]
+        for (dossier, fichiers), futur in zip(lots, en_cours):
             rapport.verifier()
-            try:
-                adb.envoyer(clone, [Path(p) for p in lot], f"/sdcard/{dossier}", delai=3600)
-                bilan.reussis += [p for p in lot]
-            except adb.ErreurAdb as exc:
-                bilan.echecs.append((dossier or "/", str(exc)[:200]))
-            fait += sum(Path(p).stat().st_size for p in lot)
+            erreur = futur.result()
+            if erreur:
+                bilan.echecs.append((dossier or "/", erreur))
+            presents = [local / f.chemin for f in fichiers if (local / f.chemin).exists()]
+            if presents:
+                try:
+                    adb.envoyer(clone, presents, f"/sdcard/{dossier}", delai=3600)
+                    bilan.reussis += [str(p) for p in presents]
+                except adb.ErreurAdb as exc:
+                    bilan.echecs.append((dossier or "/", str(exc)[:200]))
+            fait += sum(f.taille for f in fichiers)
             rapport.progression(fait, total)
+    finally:
+        recuperations.shutdown(wait=False, cancel_futures=True)
 
     rapport.etape("Mise à jour de la galerie du clone…")
     adb.actualiser_galerie(clone)

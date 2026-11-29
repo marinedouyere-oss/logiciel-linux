@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import webbrowser
 from typing import Any, Callable
 
@@ -479,10 +480,26 @@ class FenetrePrincipale(QMainWindow):
     def _afficher_progression(self, fait: float, total: float) -> None:
         if total <= 0:
             self.barre.setRange(0, 0)
-        else:
-            self.barre.setRange(0, 1000)
-            self.barre.setValue(int(min(fait, total) / total * 1000))
-            self.barre.setFormat(f"{min(fait, total) / total:.0%}")
+            self._suivi_progression = None
+            return
+        ratio = min(fait, total) / total
+        maintenant = time.monotonic()
+        suivi = getattr(self, "_suivi_progression", None)
+        if suivi is None or suivi[1] != total or ratio < suivi[2]:
+            suivi = (maintenant, total, ratio)  # nouvelle étape : on repart de zéro
+            self._suivi_progression = suivi
+        texte = f"{ratio:.0%}".replace("%", " %")
+        ecoule = maintenant - suivi[0]
+        avance = ratio - suivi[2]
+        if ecoule > 5 and avance > 0.02 and ratio < 1:
+            restant = ecoule * (1 - ratio) / avance
+            if restant >= 90:
+                texte += f" — environ {round(restant / 60)} min restantes"
+            else:
+                texte += f" — moins de {max(10, int(restant // 10 * 10 + 10))} s"
+        self.barre.setRange(0, 1000)
+        self.barre.setValue(int(ratio * 1000))
+        self.barre.setFormat(texte)
 
     def _ecrire_journal(self, texte: str) -> None:
         self.journal.appendPlainText(texte)
@@ -704,6 +721,7 @@ class FenetrePrincipale(QMainWindow):
 
     def _remplir_applis(self) -> None:
         decochees = set(self.reglages.value("applis_decochees", [], type=list) or [])
+        deja_vues = set(self.reglages.value("applis_vues", [], type=list) or [])
         self.liste_applis.blockSignals(True)
         self.liste_applis.clear()
         for appli in sorted(self.applis, key=lambda a: (a.nom or nom_appli(a.paquet)).lower()):
@@ -712,7 +730,11 @@ class FenetrePrincipale(QMainWindow):
             element.setToolTip(0, appli.paquet)
             element.setData(0, Qt.UserRole, appli.paquet)
             element.setFlags(element.flags() | Qt.ItemIsUserCheckable)
-            element.setCheckState(0, Qt.Unchecked if appli.paquet in decochees else Qt.Checked)
+            if appli.paquet in deja_vues:
+                coche = appli.paquet not in decochees
+            else:  # nouvelle appli : cochée, sauf si elle vient du fabricant ou de Google
+                coche = not clonage.est_appli_fabricant(appli.paquet)
+            element.setCheckState(0, Qt.Checked if coche else Qt.Unchecked)
             element.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
             element.setForeground(1, QBrush(QColor("#5a6575")))
             self.liste_applis.addTopLevelItem(element)
@@ -774,6 +796,7 @@ class FenetrePrincipale(QMainWindow):
         self.reglages.setValue("dossiers", dossiers)
         if self.applis:
             self.reglages.setValue("applis_decochees", [a.paquet for a in self.applis if a.paquet not in coches])
+            self.reglages.setValue("applis_vues", [a.paquet for a in self.applis])
         if not applis and not dossiers:
             if not self.applis:
                 QMessageBox.information(self, NOM_APPLI, "Cliquez d'abord sur « Lire la liste du téléphone », "

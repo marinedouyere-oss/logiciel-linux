@@ -62,7 +62,7 @@ def demarrer(rapport: Rapport, demarrage_a_froid: bool = False) -> str:
     if deja:
         return deja
     rapport.etape("Démarrage du clone…")
-    commande = [str(chemins.chemin_emulateur()), "-avd", chemins.NOM_AVD, "-gpu", "auto", "-no-metrics"]
+    commande = [str(chemins.chemin_emulateur()), "-avd", chemins.NOM_AVD, "-gpu", "auto", "-no-metrics", "-no-boot-anim"]
     if demarrage_a_froid:
         commande.append("-no-snapshot-load")
     journal = open(fichier_journal(), "w", encoding="utf-8", errors="replace")
