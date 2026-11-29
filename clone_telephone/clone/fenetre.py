@@ -400,6 +400,11 @@ class FenetrePrincipale(QMainWindow):
         self.texte_etape = _label("Prêt.", retour_ligne=False)
         self.texte_etape.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         ligne.addWidget(self.texte_etape, 1)
+        bouton_fichier = QPushButton("Journal technique")
+        bouton_fichier.setToolTip("Ouvre le fichier où sont notées les commandes envoyées au téléphone "
+                                  "(utile pour signaler un problème).")
+        bouton_fichier.clicked.connect(self._ouvrir_journal_technique)
+        ligne.addWidget(bouton_fichier)
         self.bouton_journal = QPushButton("Détails")
         self.bouton_journal.setCheckable(True)
         ligne.addWidget(self.bouton_journal)
@@ -419,6 +424,12 @@ class FenetrePrincipale(QMainWindow):
         self.bouton_journal.toggled.connect(self.journal.setVisible)
         d.addWidget(self.journal)
         return cadre
+
+    def _ouvrir_journal_technique(self) -> None:
+        journal = chemins.dossier_donnees() / "journal-adb.txt"
+        if not journal.exists():
+            journal.write_text("", encoding="utf-8")
+        chemins.ouvrir_dans_explorateur(journal)
 
     def _changer_page(self, index: int) -> None:
         self.pages.setCurrentIndex(index)

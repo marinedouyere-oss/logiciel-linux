@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import shlex
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,25 +44,78 @@ def _adb() -> str:
     return str(adb)
 
 
+class DelaiDepasse(ErreurAdb):
+    pass
+
+
+def _journaliser(texte: str) -> None:
+    """Garde une trace des commandes adb (utile pour comprendre un problème)."""
+    try:
+        journal = chemins.dossier_donnees() / "journal-adb.txt"
+        if journal.exists() and journal.stat().st_size > 2_000_000:
+            journal.replace(journal.with_suffix(".ancien.txt"))
+        with open(journal, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + texte.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def demarrer_serveur() -> None:
+    """Lance le service adb sans lui transmettre nos canaux de sortie.
+
+    Sous Windows, quand adb démarre son service en arrière-plan, celui-ci hérite
+    des canaux de sortie de la commande qui l'a lancé et les garde ouverts : la
+    commande semble alors ne jamais se terminer. On le démarre donc à part, avec
+    des sorties vers « nul ».
+    """
+    try:
+        subprocess.run([_adb(), "start-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=45, env=chemins.environnement_android(),
+                       **chemins.options_sans_console())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _journaliser(f"start-server : {exc}")
+
+
 def executer(args: list[str], serie: str | None = None, delai: float | None = 60,
              verifier: bool = True) -> str:
     commande = [_adb()] + (["-s", serie] if serie else []) + args
-    try:
-        resultat = subprocess.run(
-            commande, capture_output=True, timeout=delai, env=chemins.environnement_android(),
-            **chemins.options_sans_console(),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise ErreurAdb(f"Pas de réponse de l'appareil ({' '.join(args[:2])}).") from exc
-    sortie = resultat.stdout.decode("utf-8", "replace")
+    resume = " ".join(args)[:160]
+    debut = time.monotonic()
+    # Sorties dans des fichiers temporaires plutôt que dans des « tuyaux » : on
+    # attend ainsi seulement la fin d'adb, même si son service garde une sortie ouverte.
+    with tempfile.TemporaryFile() as f_sortie, tempfile.TemporaryFile() as f_erreur:
+        try:
+            resultat = subprocess.run(
+                commande, stdin=subprocess.DEVNULL, stdout=f_sortie, stderr=f_erreur, timeout=delai,
+                env=chemins.environnement_android(), **chemins.options_sans_console(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            _journaliser(f"[{serie or '-'}] {resume} -> DÉLAI DÉPASSÉ ({delai} s)")
+            raise DelaiDepasse(
+                f"Pas de réponse de l'appareil ({' '.join(args[:2])[:80]}).\n\n"
+                "Regardez l'écran du téléphone (une autorisation est peut-être demandée), "
+                "déverrouillez-le, puis débranchez et rebranchez le câble USB avant de réessayer."
+            ) from exc
+        f_sortie.seek(0)
+        f_erreur.seek(0)
+        sortie = f_sortie.read().decode("utf-8", "replace")
+        erreur = f_erreur.read().decode("utf-8", "replace")
+    _journaliser(f"[{serie or '-'}] {resume} -> code {resultat.returncode} "
+                 f"en {time.monotonic() - debut:.1f} s" + (f" | {erreur.strip()[:300]}" if erreur.strip() else ""))
     if verifier and resultat.returncode != 0:
-        erreur = (resultat.stderr.decode("utf-8", "replace") or sortie).strip()
-        raise ErreurAdb(erreur or f"adb a échoué ({' '.join(args[:2])})")
+        message = (erreur or sortie).strip()
+        raise ErreurAdb(message or f"adb a échoué ({' '.join(args[:2])})")
     return sortie
 
 
 def shell(serie: str, commande: str, delai: float | None = 60) -> str:
-    return executer(["shell", commande], serie, delai).replace("\r\n", "\n")
+    try:
+        sortie = executer(["shell", commande], serie, delai)
+    except DelaiDepasse:
+        # Une seconde chance, avec plus de temps (téléphone occupé, service adb qui redémarre…).
+        demarrer_serveur()
+        sortie = executer(["shell", commande], serie, (delai or 60) * 2)
+    return sortie.replace("\r\n", "\n")
 
 
 # --------------------------------------------------------------------------
@@ -82,11 +137,8 @@ def analyser_appareils(sortie: str) -> list[Appareil]:
 
 
 def appareils() -> list[Appareil]:
-    return analyser_appareils(executer(["devices", "-l"], delai=15))
-
-
-def demarrer_serveur() -> None:
-    executer(["start-server"], delai=30, verifier=False)
+    demarrer_serveur()
+    return analyser_appareils(executer(["devices", "-l"], delai=20))
 
 
 def propriete(serie: str, nom: str) -> str:
@@ -154,8 +206,12 @@ def analyser_paquets(sortie: str) -> list[str]:
 def versions_installees(serie: str, tierces: bool = True) -> dict[str, int]:
     """Applis installées et leur numéro de version (0 si l'appareil ne le donne pas)."""
     option = "-3 " if tierces else ""
-    sortie = shell(serie, f"pm list packages {option}--show-versioncode")
-    versions = analyser_versions(sortie)
+    try:
+        versions = analyser_versions(shell(serie, f"pm list packages {option}--show-versioncode", delai=90))
+    except DelaiDepasse:
+        raise
+    except ErreurAdb:
+        versions = {}
     if not versions:  # Android trop ancien pour --show-versioncode
         versions = {p: 0 for p in analyser_paquets(shell(serie, f"pm list packages {option}".strip()))}
     return versions

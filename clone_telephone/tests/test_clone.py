@@ -245,3 +245,18 @@ def test_reglages_avd_memoire():
     beaucoup = depot_android.reglages_avd("s/x", "34", 16 * 1024**3, 16)
     assert peu["hw.ramSize"] == "2048" and beaucoup["hw.ramSize"] == "4096"
     assert beaucoup["hw.cpu.ncore"] == "4"
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="faux adb écrit en shell")
+def test_executer_ne_bloque_pas_si_un_service_garde_la_sortie(tmp_path, monkeypatch):
+    """Reproduit le blocage vu sous Windows : adb lance un service qui hérite de la sortie."""
+    faux = tmp_path / "adb"
+    faux.write_text("#!/bin/sh\n( sleep 30 ) &\necho 'package:com.a versionCode:3'\n", encoding="utf-8")
+    faux.chmod(0o755)
+    monkeypatch.setattr(chemins, "chemin_adb", lambda: faux)
+    import time
+    debut = time.monotonic()
+    sortie = adb.shell("tel", "pm list packages -3 --show-versioncode", delai=10)
+    assert adb.analyser_versions(sortie) == {"com.a": 3}
+    assert time.monotonic() - debut < 5
+    assert "pm list packages" in (chemins.dossier_donnees() / "journal-adb.txt").read_text(encoding="utf-8")
