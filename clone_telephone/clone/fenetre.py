@@ -6,6 +6,7 @@ import webbrowser
 from typing import Any, Callable
 
 from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (
     QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from clone import NOM_APPLI, __version__, adb, chemins, clonage, depot_android, emulateur
+from clone import NOM_APPLI, __version__, adb, chemins, clonage, depot_android, emulateur, etiquettes
 from clone.icone import icone
 from clone.noms_applis import nom_appli
 from clone.rapport import Rapport
@@ -280,19 +281,23 @@ class FenetrePrincipale(QMainWindow):
         g = QVBoxLayout(groupe)
         ligne = QHBoxLayout()
         self.recherche = QLineEdit()
-        self.recherche.setPlaceholderText("Rechercher une appli…")
+        self.recherche.setPlaceholderText("Rechercher une appli (nom ou identifiant)…")
         self.recherche.textChanged.connect(self._filtrer_applis)
         ligne.addWidget(self.recherche, 1)
         self.bouton_lister = self._bouton("Lire la liste du téléphone", self.lister_applis)
         ligne.addWidget(self.bouton_lister)
         g.addLayout(ligne)
         self.liste_applis = QTreeWidget()
-        self.liste_applis.setHeaderLabels(["Appli", "Taille", "Sur le clone"])
+        self.liste_applis.setHeaderLabels(["Appli", "Identifiant", "Taille", "Sur le clone"])
         self.liste_applis.setRootIsDecorated(False)
         self.liste_applis.setSelectionMode(QAbstractItemView.NoSelection)
-        self.liste_applis.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.liste_applis.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.liste_applis.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        entete = self.liste_applis.header()
+        entete.setSectionResizeMode(0, QHeaderView.Stretch)
+        entete.setSectionResizeMode(1, QHeaderView.Interactive)
+        entete.resizeSection(1, 125)
+        entete.setStretchLastSection(False)
+        entete.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        entete.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         self.liste_applis.itemChanged.connect(lambda *_: self._compter_selection())
         g.addWidget(self.liste_applis, 1)
         ligne = QHBoxLayout()
@@ -302,7 +307,7 @@ class FenetrePrincipale(QMainWindow):
         g.addLayout(ligne)
         self.compte_applis = _label("", "discret")
         g.addWidget(self.compte_applis)
-        corps.addWidget(groupe, 3)
+        corps.addWidget(groupe, 5)
 
         # Fichiers
         groupe = QGroupBox("Fichiers")
@@ -322,6 +327,7 @@ class FenetrePrincipale(QMainWindow):
                                  lambda: chemins.ouvrir_dans_explorateur(self._dossier_copie()),
                                  pendant_tache=True))
         g.addStretch(1)
+        groupe.setMaximumWidth(300)
         corps.addWidget(groupe, 2)
 
         ligne = QHBoxLayout()
@@ -684,6 +690,9 @@ class FenetrePrincipale(QMainWindow):
         def lire(rapport: Rapport) -> tuple[list[adb.Appli], dict[str, int]]:
             rapport.etape("Lecture des applis du téléphone…")
             applis = adb.applis_installees(serie_tel)
+            noms = etiquettes.completer_noms(serie_tel, applis, rapport)
+            for appli in applis:
+                appli.nom = noms.get(appli.paquet, "")
             versions = adb.versions_installees(serie_clone) if serie_clone else {}
             return applis, versions
 
@@ -697,14 +706,15 @@ class FenetrePrincipale(QMainWindow):
         decochees = set(self.reglages.value("applis_decochees", [], type=list) or [])
         self.liste_applis.blockSignals(True)
         self.liste_applis.clear()
-        for appli in sorted(self.applis, key=lambda a: nom_appli(a.paquet).lower()):
-            element = QTreeWidgetItem([nom_appli(appli.paquet), chemins.taille_lisible(appli.taille),
-                                       self._etat_sur_clone(appli)])
+        for appli in sorted(self.applis, key=lambda a: (a.nom or nom_appli(a.paquet)).lower()):
+            element = QTreeWidgetItem([appli.nom or nom_appli(appli.paquet), appli.paquet,
+                                       chemins.taille_lisible(appli.taille), self._etat_sur_clone(appli)])
             element.setToolTip(0, appli.paquet)
             element.setData(0, Qt.UserRole, appli.paquet)
             element.setFlags(element.flags() | Qt.ItemIsUserCheckable)
             element.setCheckState(0, Qt.Unchecked if appli.paquet in decochees else Qt.Checked)
-            element.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            element.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+            element.setForeground(1, QBrush(QColor("#5a6575")))
             self.liste_applis.addTopLevelItem(element)
         self.liste_applis.blockSignals(False)
         self._filtrer_applis(self.recherche.text())

@@ -23,7 +23,7 @@ DOSSIERS = [
     ("Téléchargements", "Download"),
     ("Documents", "Documents"),
     ("Enregistrements audio", "Recordings"),
-    ("Photos et vidéos reçues sur WhatsApp", "Android/media/com.whatsapp/WhatsApp/Media"),
+    ("Médias reçus sur WhatsApp", "Android/media/com.whatsapp/WhatsApp/Media"),
 ]
 
 # Caractères acceptés par Android mais interdits dans un nom de fichier Windows.
@@ -90,7 +90,7 @@ def copier_applis(telephone: str, clone: str, applis: list[adb.Appli], rapport: 
     versions_clone = adb.versions_installees(clone)
     for i, appli in enumerate(applis):
         rapport.verifier()
-        nom = nom_appli(appli.paquet)
+        nom = appli.nom or nom_appli(appli.paquet)
         rapport.progression(i, len(applis))
         if not forcer and not a_copier(appli, versions_clone):
             bilan.a_jour.append(nom)

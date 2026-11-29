@@ -76,8 +76,7 @@ def demarrer_serveur() -> None:
         _journaliser(f"start-server : {exc}")
 
 
-def executer(args: list[str], serie: str | None = None, delai: float | None = 60,
-             verifier: bool = True) -> str:
+def _lancer(args: list[str], serie: str | None, delai: float | None) -> tuple[int, bytes, str]:
     commande = [_adb()] + (["-s", serie] if serie else []) + args
     resume = " ".join(args)[:160]
     debut = time.monotonic()
@@ -98,13 +97,28 @@ def executer(args: list[str], serie: str | None = None, delai: float | None = 60
             ) from exc
         f_sortie.seek(0)
         f_erreur.seek(0)
-        sortie = f_sortie.read().decode("utf-8", "replace")
+        sortie = f_sortie.read()
         erreur = f_erreur.read().decode("utf-8", "replace")
     _journaliser(f"[{serie or '-'}] {resume} -> code {resultat.returncode} "
                  f"en {time.monotonic() - debut:.1f} s" + (f" | {erreur.strip()[:300]}" if erreur.strip() else ""))
-    if verifier and resultat.returncode != 0:
+    return resultat.returncode, sortie, erreur
+
+
+def executer(args: list[str], serie: str | None = None, delai: float | None = 60,
+             verifier: bool = True) -> str:
+    code, sortie_brute, erreur = _lancer(args, serie, delai)
+    sortie = sortie_brute.decode("utf-8", "replace")
+    if verifier and code != 0:
         message = (erreur or sortie).strip()
         raise ErreurAdb(message or f"adb a échoué ({' '.join(args[:2])})")
+    return sortie
+
+
+def executer_binaire(args: list[str], serie: str | None = None, delai: float | None = 60) -> bytes:
+    """Comme executer, mais renvoie les octets bruts (pour « exec-out »)."""
+    code, sortie, erreur = _lancer(args, serie, delai)
+    if code != 0:
+        raise ErreurAdb(erreur.strip() or f"adb a échoué ({' '.join(args[:2])})")
     return sortie
 
 
@@ -166,6 +180,8 @@ class Appli:
     apks: list[str] = field(default_factory=list)   # chemins sur l'appareil
     version_code: int = 0
     taille: int = 0
+    tailles: dict[str, int] = field(default_factory=dict)  # taille de chaque fichier .apk
+    nom: str = ""                                           # vrai nom affiché (s'il a pu être lu)
 
     @property
     def cle_version(self) -> str:
@@ -241,7 +257,8 @@ def _completer_tailles(serie: str, applis: list[Appli]) -> None:
             if taille.isdigit():
                 tailles[nom] = int(taille)
     for a in applis:
-        a.taille = sum(tailles.get(c, 0) for c in a.apks)
+        a.tailles = {c: tailles[c] for c in a.apks if c in tailles}
+        a.taille = sum(a.tailles.values())
 
 
 def recuperer(serie: str, distant: list[str], dossier_local: Path, delai: float | None = 1800) -> None:

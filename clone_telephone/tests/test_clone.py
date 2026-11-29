@@ -260,3 +260,48 @@ def test_executer_ne_bloque_pas_si_un_service_garde_la_sortie(tmp_path, monkeypa
     assert adb.analyser_versions(sortie) == {"com.a": 3}
     assert time.monotonic() - debut < 5
     assert "pm list packages" in (chemins.dossier_donnees() / "journal-adb.txt").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------- vrais noms des applis
+# Les APK de tests/apk ont été fabriqués avec aapt2 (outil officiel de Google) :
+# nom « My Claude Budget », traduit en français « Mon budget Claude é » et en allemand.
+
+DOSSIER_APK = Path(__file__).parent / "apk"
+
+
+@pytest.mark.parametrize("fichier,attendu", [
+    ("normal.apk", "Mon budget Claude é"),
+    ("sparse.apk", "Mon budget Claude é"),     # format « clairsemé » (Android 10+)
+    ("compact.apk", "Mon budget Claude é"),    # entrées compactes (outils récents)
+    ("clair.apk", "Nom En Clair"),             # nom écrit directement dans le manifeste
+])
+def test_nom_depuis_apk(fichier, attendu):
+    from clone import etiquettes
+    donnees = (DOSSIER_APK / fichier).read_bytes()
+    assert etiquettes.nom_depuis_apk(lambda p, l: donnees[p:p + l], len(donnees)) == attendu
+
+
+def test_nom_sans_traduction_francaise():
+    from clone import etiquettes
+    donnees = (DOSSIER_APK / "normal.apk").read_bytes()
+    entrees = etiquettes.repertoire_zip(lambda p, l: donnees[p:p + l], len(donnees))
+    table = etiquettes.extraire(lambda p, l: donnees[p:p + l], entrees, "resources.arsc")
+    manifeste = etiquettes.extraire(lambda p, l: donnees[p:p + l], entrees, "AndroidManifest.xml")
+    _, id_res = etiquettes.label_du_manifeste(manifeste)
+    assert etiquettes.resoudre_texte(table, id_res, ("es", "")) == "My Claude Budget"
+    assert etiquettes.resoudre_texte(table, id_res, ("de", "")) == "Mein Budget"
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="faux adb écrit en shell")
+def test_completer_noms_par_dd_et_cache(tmp_path, monkeypatch):
+    from clone import etiquettes
+    faux = tmp_path / "adb"
+    faux.write_text('#!/bin/sh\nshift 2; [ "$1" = "exec-out" ] && shift; exec sh -c "$1"\n', encoding="utf-8")
+    faux.chmod(0o755)
+    monkeypatch.setattr(chemins, "chemin_adb", lambda: faux)
+    apk = str(DOSSIER_APK / "sparse.apk")
+    appli = adb.Appli("com.claude.monbudget", [apk], 3, 0, {apk: os.path.getsize(apk)})
+    assert etiquettes.completer_noms("tel", [appli]) == {"com.claude.monbudget": "Mon budget Claude é"}
+    # Deuxième fois : lu depuis le cache, sans rien demander au téléphone.
+    monkeypatch.setattr(chemins, "chemin_adb", lambda: tmp_path / "absent")
+    assert etiquettes.completer_noms("tel", [appli]) == {"com.claude.monbudget": "Mon budget Claude é"}
