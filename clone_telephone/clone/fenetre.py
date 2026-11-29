@@ -195,6 +195,7 @@ class FenetrePrincipale(QMainWindow):
         self.etat_installation = _label("…", "etatNeutre")
         c.addWidget(self.etat_installation)
         self.detail_installation = _label("", "discret")
+        self.detail_installation.setMinimumHeight(self.detail_installation.fontMetrics().lineSpacing() * 3)
         c.addWidget(self.detail_installation)
         c.addStretch(1)
         ligne = QHBoxLayout()
@@ -213,6 +214,7 @@ class FenetrePrincipale(QMainWindow):
         self.etat_telephone = _label("Recherche…", "etatNeutre")
         c.addWidget(self.etat_telephone)
         self.detail_telephone = _label("", "discret")
+        self.detail_telephone.setMinimumHeight(self.detail_telephone.fontMetrics().lineSpacing() * 3)
         c.addWidget(self.detail_telephone)
         c.addStretch(1)
         ligne = QHBoxLayout()
@@ -584,6 +586,10 @@ class FenetrePrincipale(QMainWindow):
                 "Environ 2 Go à télécharger une seule fois (émulateur Android officiel de Google).")
             self.bouton_installer.setText("Installer")
             self.bouton_installer.setObjectName("principal")
+            if not depot_android.adb_installe():
+                self.etat_telephone.setText("En attente de l'installation")
+                _changer_style(self.etat_telephone, "etatNeutre")
+                self.detail_telephone.setText("Le téléphone sera détecté une fois l'étape ① terminée.")
         self.bouton_installer.style().unpolish(self.bouton_installer)
         self.bouton_installer.style().polish(self.bouton_installer)
 
